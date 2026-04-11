@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# face-api.js model weights (downloaded separately, see README)
+public/models/*
+!public/models/.gitkeep

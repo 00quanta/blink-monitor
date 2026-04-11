@@ -86,14 +86,43 @@ yarn lint       # 运行 ESLint 检查
 blink-monitor/
 ├── public/
 │   └── models/              # face-api.js 预训练模型(需自行下载)
-├── src/                     # React 应用源码
+├── src/
+│   ├── main.jsx             # React 入口
+│   ├── App.jsx              # 应用根组件(布局、主题、提醒)
+│   ├── index.css            # Tailwind v4 + daisyUI 入口样式
+│   ├── components/
+│   │   ├── WebcamView.jsx   # 摄像头 + 人脸关键点叠加层
+│   │   ├── StatsPanel.jsx   # 眨眼数 / BPM / EAR / 时长
+│   │   ├── BlinkChart.jsx   # 最近 60s EAR 曲线
+│   │   ├── Controls.jsx     # 开始 / 暂停 / 重置
+│   │   └── ThemeSwitcher.jsx# daisyUI 主题切换
+│   ├── hooks/
+│   │   ├── useFaceApiModels.js  # 一次性加载 face-api.js 模型
+│   │   └── useBlinkDetector.js  # EAR 状态机 → 眨眼事件与 BPM
+│   └── utils/
+│       └── ear.js           # Eye Aspect Ratio 工具函数
 ├── index.html               # Vite 入口
 ├── vite.config.js           # Vite 配置
-├── tailwind.config.js       # Tailwind / daisyUI 主题配置
-├── postcss.config.js        # PostCSS 配置
+├── tailwind.config.js       # Tailwind 提示(v4 使用 CSS-first 配置)
+├── postcss.config.js        # PostCSS / @tailwindcss/postcss
 ├── eslint.config.js         # ESLint 规则
 └── download_models.ps1      # 模型下载脚本 (Windows)
 ```
+
+## 工作原理
+
+blink-monitor 的眨眼检测基于经典的 **Eye Aspect Ratio (EAR)** 算法
+(Soukupova & Cech, 2016)。对 face-api.js 返回的 68 点人脸关键点中
+每只眼睛的 6 个点 `p1…p6` 计算:
+
+```
+EAR = (||p2 - p6|| + ||p3 - p5||) / (2 * ||p1 - p4||)
+```
+
+睁眼时 EAR 约 0.30,闭眼时迅速跌至 0.15 以下。当 EAR 连续多帧
+低于阈值(默认 0.22)后重新回升,就记一次眨眼。应用还会滚动统计
+最近 60 秒内的眨眼次数(BPM),并在用户持续低于健康阈值时通过
+toast 提醒多眨眼。
 
 ## 开发说明
 
