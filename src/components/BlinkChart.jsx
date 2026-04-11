@@ -23,27 +23,35 @@ ChartJS.register(
   Filler
 )
 
+const WINDOW_MS = 60 * 1000
+
 /**
- * Renders a sliding 60s window of the EAR signal along with a threshold line.
- * Points where EAR dips below the threshold — i.e. blinks — are clearly
- * visible as troughs.
- *
- * `now` is injected from the parent so this component stays pure (no calls
- * to Date.now() during render).
+ * Renders a sliding 60 s window of the EAR signal along with a threshold
+ * line. Pulls history directly from the session via its typed-array ring
+ * buffer and rebuilds the chart dataset only when `historyVersion` changes,
+ * so pausing or idle periods cost nothing.
  */
-export default function BlinkChart({ history, now, earThreshold = 0.22 }) {
+export default function BlinkChart({ session, historyVersion }) {
   const data = useMemo(() => {
-    const windowMs = 60 * 1000
-    const recent = history.filter((h) => now - h.t <= windowMs)
-    const labels = recent.map(
-      (h) => `${Math.max(0, Math.round((now - h.t) / 1000))}s`
-    )
+    const earThreshold = session.earThreshold
+    const { times, ears, count } = session.readHistoryWindow(WINDOW_MS)
+    const anchor = count > 0 ? times[count - 1] : 0
+
+    const labels = new Array(count)
+    const earSeries = new Array(count)
+    const threshSeries = new Array(count)
+    for (let i = 0; i < count; i++) {
+      labels[i] = `${Math.max(0, Math.round((anchor - times[i]) / 1000))}s`
+      earSeries[i] = ears[i]
+      threshSeries[i] = earThreshold
+    }
+
     return {
       labels,
       datasets: [
         {
           label: 'EAR',
-          data: recent.map((h) => h.ear),
+          data: earSeries,
           borderColor: 'rgb(59, 130, 246)',
           backgroundColor: 'rgba(59, 130, 246, 0.15)',
           fill: true,
@@ -52,7 +60,7 @@ export default function BlinkChart({ history, now, earThreshold = 0.22 }) {
         },
         {
           label: '阈值',
-          data: recent.map(() => earThreshold),
+          data: threshSeries,
           borderColor: 'rgb(239, 68, 68)',
           borderDash: [6, 6],
           pointRadius: 0,
@@ -60,7 +68,10 @@ export default function BlinkChart({ history, now, earThreshold = 0.22 }) {
         },
       ],
     }
-  }, [history, now, earThreshold])
+    // historyVersion is the only signal we need: when it bumps there is
+    // new data to show, otherwise the last dataset is still accurate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, historyVersion])
 
   const options = useMemo(
     () => ({

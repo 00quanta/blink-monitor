@@ -90,15 +90,18 @@ blink-monitor/
 │   ├── main.jsx             # React 入口
 │   ├── App.jsx              # 应用根组件(布局、主题、提醒)
 │   ├── index.css            # Tailwind v4 + daisyUI 入口样式
+│   ├── detection/           # 纯 JS 领域层,不依赖 React
+│   │   ├── BlinkSession.js  #   会话对象:状态机 + 节流发布
+│   │   └── rings.js         #   典型环形缓冲(TypedArray)
 │   ├── components/
-│   │   ├── WebcamView.jsx   # 摄像头 + 人脸关键点叠加层
-│   │   ├── StatsPanel.jsx   # 眨眼数 / BPM / EAR / 时长
+│   │   ├── WebcamView.jsx   # 摄像头 + 15Hz 检测循环 + 关键点叠加
+│   │   ├── StatsPanel.jsx   # 纯展示:眨眼数 / BPM / EAR / 时长
 │   │   ├── BlinkChart.jsx   # 最近 60s EAR 曲线
 │   │   ├── Controls.jsx     # 开始 / 暂停 / 重置
 │   │   └── ThemeSwitcher.jsx# daisyUI 主题切换
 │   ├── hooks/
 │   │   ├── useFaceApiModels.js  # 一次性加载 face-api.js 模型
-│   │   └── useBlinkDetector.js  # EAR 状态机 → 眨眼事件与 BPM
+│   │   └── useBlinkSession.js   # useSyncExternalStore 绑定会话
 │   └── utils/
 │       └── ear.js           # Eye Aspect Ratio 工具函数
 ├── index.html               # Vite 入口

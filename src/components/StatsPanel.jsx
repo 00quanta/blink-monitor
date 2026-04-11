@@ -7,25 +7,18 @@ function formatDuration(ms) {
 }
 
 /**
- * Pure presentational stats panel. The monitoring clock is driven by `now`,
- * which the parent ticks once per second, so the duration updates reactively
- * without this component owning any effects.
+ * Pure presentational stats panel. All displayed values come from a single
+ * frozen snapshot produced by BlinkSession on its throttled tick, so this
+ * component re-renders at most ~5 Hz regardless of detection rate.
  */
-export default function StatsPanel({
-  blinkCount,
-  bpm,
-  currentEAR,
-  isEyeClosed,
-  startedAt,
-  now,
-}) {
-  const elapsed = startedAt ? Math.max(0, now - startedAt) : 0
+export default function StatsPanel({ stats }) {
+  const { count, bpm, currentEAR, isEyeClosed, runningMs } = stats
 
   return (
     <div className="stats stats-vertical lg:stats-horizontal shadow w-full">
       <div className="stat">
         <div className="stat-title">眨眼总数</div>
-        <div className="stat-value text-primary">{blinkCount}</div>
+        <div className="stat-value text-primary">{count}</div>
         <div className="stat-desc">自监测开始累计</div>
       </div>
       <div className="stat">
@@ -49,8 +42,10 @@ export default function StatsPanel({
       </div>
       <div className="stat">
         <div className="stat-title">监测时长</div>
-        <div className="stat-value text-secondary">{formatDuration(elapsed)}</div>
-        <div className="stat-desc">mm:ss</div>
+        <div className="stat-value text-secondary">
+          {formatDuration(runningMs)}
+        </div>
+        <div className="stat-desc">mm:ss(暂停时冻结)</div>
       </div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { ToastContainer, toast } from 'react-toastify'
 import 'react-toastify/dist/ReactToastify.css'
 
@@ -8,57 +8,55 @@ import BlinkChart from './components/BlinkChart.jsx'
 import ThemeSwitcher from './components/ThemeSwitcher.jsx'
 import Controls from './components/Controls.jsx'
 import { useFaceApiModels } from './hooks/useFaceApiModels.js'
-import { useBlinkDetector } from './hooks/useBlinkDetector.js'
+import {
+  useBlinkSession,
+  useBlinkStats,
+  useHistoryVersion,
+} from './hooks/useBlinkSession.js'
 
-// A healthy blink rate for screen users is ~15-20/minute. If the user drops
-// under this threshold for a sustained period, we nudge them to blink.
+// Healthy screen-user blink rate is 15–20 / min. We nudge below 12 / min,
+// at most once per minute, and only after at least a minute of actual
+// running time so the rolling window has real data to judge.
 const HEALTHY_BPM = 12
 const LOW_BPM_REMINDER_MS = 60 * 1000
+const WARMUP_MS = 60 * 1000
 
 export default function App() {
   const { status: modelStatus, error: modelError } = useFaceApiModels()
   const modelsReady = modelStatus === 'ready'
 
-  // Default to running; WebcamView will stay idle until models are ready, and
-  // Controls are disabled until then.
-  const [running, setRunning] = useState(true)
+  const session = useBlinkSession()
+  const stats = useBlinkStats(session)
+  const historyVersion = useHistoryVersion(session)
 
-  // A ticking wall clock used by all children that display elapsed time.
-  // Updated from inside an interval callback (not synchronously in render).
-  const [now, setNow] = useState(() => Date.now())
+  // Auto-start as soon as models are ready. `session.start()` is an
+  // external effect (not React state), so this is a legitimate effect
+  // body rather than a setState-in-effect.
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [])
+    if (modelsReady) session.start()
+  }, [modelsReady, session])
 
-  const {
-    record,
-    reset,
-    blinkCount,
-    currentEAR,
-    isEyeClosed,
-    history,
-    bpm,
-    startedAt,
-  } = useBlinkDetector()
+  const handleToggle = useCallback(() => {
+    if (session.isRunning()) session.pause()
+    else session.start()
+  }, [session])
 
-  const handleToggle = useCallback(() => setRunning((r) => !r), [])
   const handleReset = useCallback(() => {
-    reset()
-  }, [reset])
+    session.reset()
+  }, [session])
 
-  // Low blink-rate reminder: if bpm stays below threshold while running, fire
-  // a toast at most once per LOW_BPM_REMINDER_MS.
+  // Low blink-rate reminder: fires through a plain toast pipeline, rate
+  // limited by a ref so the effect body never has to gate on wall time.
   const lastReminderRef = useRef(0)
   useEffect(() => {
-    if (!running) return
-    // Only nudge once we have a full minute of data to judge from.
-    if (!startedAt || now - startedAt < 60 * 1000) return
-    if (bpm >= HEALTHY_BPM) return
+    if (!stats.running) return
+    if (stats.runningMs < WARMUP_MS) return
+    if (stats.bpm >= HEALTHY_BPM) return
+    const now = Date.now()
     if (now - lastReminderRef.current < LOW_BPM_REMINDER_MS) return
     lastReminderRef.current = now
-    toast.warn(`眨眼频率偏低(${bpm}/min),记得多眨眼哦 👀`)
-  }, [bpm, running, startedAt, now])
+    toast.warn(`眨眼频率偏低(${stats.bpm}/min),记得多眨眼哦 👀`)
+  }, [stats.running, stats.runningMs, stats.bpm])
 
   return (
     <div className="min-h-full bg-base-100 text-base-content">
@@ -82,30 +80,23 @@ export default function App() {
 
         <section className="flex flex-col lg:flex-row gap-6 items-start">
           <WebcamView
-            running={running}
+            session={session}
+            running={stats.running}
             modelsReady={modelsReady}
-            onSample={record}
           />
           <div className="flex flex-col gap-4 flex-1 w-full">
             <Controls
-              running={running}
+              running={stats.running}
               onToggle={handleToggle}
               onReset={handleReset}
               disabled={!modelsReady}
             />
-            <StatsPanel
-              blinkCount={blinkCount}
-              bpm={bpm}
-              currentEAR={currentEAR}
-              isEyeClosed={isEyeClosed}
-              startedAt={startedAt}
-              now={now}
-            />
+            <StatsPanel stats={stats} />
           </div>
         </section>
 
         <section>
-          <BlinkChart history={history} now={now} />
+          <BlinkChart session={session} historyVersion={historyVersion} />
         </section>
 
         <footer className="text-sm opacity-70 text-center py-4">
