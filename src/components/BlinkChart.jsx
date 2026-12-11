@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { Line } from 'react-chartjs-2'
 import {
   Chart as ChartJS,
-  CategoryScale,
   LinearScale,
   PointElement,
   LineElement,
@@ -12,87 +11,80 @@ import {
   Filler,
 } from 'chart.js'
 
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler
-)
+ChartJS.register(LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler)
 
 const WINDOW_MS = 60 * 1000
 
+// Static options: numeric x axis (seconds ago) with pre-parsed {x, y}
+// points, no animation and no bezier smoothing — the cheap path for a
+// streaming line chart in Chart.js.
+const OPTIONS = {
+  responsive: true,
+  maintainAspectRatio: false,
+  animation: false,
+  parsing: false,
+  normalized: true,
+  plugins: {
+    legend: { position: 'top' },
+    title: { display: true, text: '最近 60 秒 EAR 变化' },
+    tooltip: { enabled: false },
+  },
+  scales: {
+    x: {
+      type: 'linear',
+      min: -60,
+      max: 0,
+      ticks: { stepSize: 10, callback: (v) => `${-v}s` },
+    },
+    y: { min: 0, max: 0.5 },
+  },
+}
+
 /**
- * Renders a sliding 60 s window of the EAR signal along with a threshold
- * line. Pulls history directly from the session via its typed-array ring
- * buffer and rebuilds the chart dataset only when `historyVersion` changes,
- * so pausing or idle periods cost nothing.
+ * EAR over the last 60 s plus the current (adaptive) closed-eye threshold.
+ * Rebuilt only when the session reports new samples (`historyVersion`) or
+ * the threshold changes, so idle and paused periods cost nothing.
  */
-export default function BlinkChart({ session, historyVersion }) {
+export default function BlinkChart({ session, historyVersion, threshold }) {
   const data = useMemo(() => {
-    const earThreshold = session.earThreshold
     const { times, ears, count } = session.readHistoryWindow(WINDOW_MS)
-    const anchor = count > 0 ? times[count - 1] : 0
-
-    const labels = new Array(count)
-    const earSeries = new Array(count)
-    const threshSeries = new Array(count)
+    const latest = count > 0 ? times[count - 1] : 0
+    const points = new Array(count)
     for (let i = 0; i < count; i++) {
-      labels[i] = `${Math.max(0, Math.round((anchor - times[i]) / 1000))}s`
-      earSeries[i] = ears[i]
-      threshSeries[i] = earThreshold
+      points[i] = { x: (times[i] - latest) / 1000, y: ears[i] }
     }
-
-    return {
-      labels,
-      datasets: [
-        {
-          label: 'EAR',
-          data: earSeries,
-          borderColor: 'rgb(59, 130, 246)',
-          backgroundColor: 'rgba(59, 130, 246, 0.15)',
-          fill: true,
-          tension: 0.3,
-          pointRadius: 0,
-        },
-        {
-          label: '阈值',
-          data: threshSeries,
-          borderColor: 'rgb(239, 68, 68)',
-          borderDash: [6, 6],
-          pointRadius: 0,
-          fill: false,
-        },
-      ],
+    const datasets = [
+      {
+        label: 'EAR',
+        data: points,
+        borderColor: 'rgb(59, 130, 246)',
+        backgroundColor: 'rgba(59, 130, 246, 0.15)',
+        borderWidth: 1.5,
+        fill: true,
+        pointRadius: 0,
+      },
+    ]
+    if (threshold !== null) {
+      datasets.push({
+        label: '闭眼阈值',
+        data: [
+          { x: -60, y: threshold },
+          { x: 0, y: threshold },
+        ],
+        borderColor: 'rgb(239, 68, 68)',
+        borderDash: [6, 6],
+        borderWidth: 1.5,
+        pointRadius: 0,
+      })
     }
-    // historyVersion is the only signal we need: when it bumps there is
-    // new data to show, otherwise the last dataset is still accurate.
+    return { datasets }
+    // historyVersion is the change signal for the session's internal buffer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, historyVersion])
-
-  const options = useMemo(
-    () => ({
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      plugins: {
-        legend: { position: 'top' },
-        title: { display: true, text: '最近 60 秒 EAR 变化' },
-      },
-      scales: {
-        x: { reverse: true, ticks: { maxTicksLimit: 6 } },
-        y: { min: 0, max: 0.5 },
-      },
-    }),
-    []
-  )
+  }, [session, historyVersion, threshold])
 
   return (
     <div className="h-64 w-full bg-base-200 rounded-box p-4">
-      <Line data={data} options={options} />
+      <Line data={data} options={OPTIONS} />
     </div>
   )
 }

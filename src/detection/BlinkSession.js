@@ -1,33 +1,42 @@
 import { SampleRing, TimestampRing } from './rings.js'
 
-// Defaults tuned for face-api.js TinyFaceDetector + 68 landmarks.
-// - EAR ~0.30 when open, dips below 0.20 during a blink.
-// - At a 15 Hz detection rate a real blink covers >= 2 sub-threshold frames.
 const DEFAULT_OPTIONS = {
-  earThreshold: 0.22,
-  consecFrames: 2,
-  // 10 minutes of samples at 20 Hz worst-case.
+  // Samples used to establish the user's open-eye EAR baseline. Blink
+  // detection starts once calibration is done; the median makes it robust
+  // to a blink or two during calibration.
+  calibrationSamples: 10,
+  // Eye counts as closed below baseline * closeRatio and as open again
+  // above baseline * openRatio. The gap (hysteresis) prevents a noisy EAR
+  // hovering around one threshold from producing several blinks.
+  closeRatio: 0.7,
+  openRatio: 0.8,
+  // How fast the baseline follows the open-eye EAR (EMA weight per sample).
+  // Handles slow drift: posture, distance to camera, lighting.
+  baselineAlpha: 0.02,
+  // A closure longer than this is not a blink (eyes shut, looking down).
+  maxBlinkMs: 800,
+  // 10 minutes of samples at 20 Hz.
   historyCapacity: 20 * 60 * 10,
-  // Upper bound on stored blink events (enough for several hours at 20 BPM).
+  // Enough blink events for several hours at a normal blink rate.
   blinkCapacity: 4096,
-  // How often stats snapshots are published to React subscribers.
-  // Detection still runs at its own (higher) rate; this just throttles
-  // the rate at which the UI re-renders.
+  // How often stats are published to React. Detection runs at its own rate;
+  // this only bounds how often the UI re-renders.
   tickIntervalMs: 200,
-  // Window used for rolling BPM.
   bpmWindowMs: 60 * 1000,
 }
 
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = sorted.length >> 1
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
 /**
- * Domain object for a single blink-monitoring session.
+ * Framework-agnostic state for one monitoring session.
  *
- * Deliberately framework-agnostic: `BlinkSession` owns all high-frequency
- * state and exposes a pull-based snapshot API that is consumed by React
- * through `useSyncExternalStore`. Detection frames call `ingestEAR` as
- * fast as they can produce samples, while a separate interval publishes
- * coalesced snapshots to React at `tickIntervalMs`. This keeps React's
- * render rate decoupled from the detection rate and gives us one clear
- * seam for future work (Web Worker offload, alternate models, etc.).
+ * Detection frames feed it via `ingestEAR` / `ingestNoFace` as fast as they
+ * are produced; a timer publishes coalesced, frozen snapshots at
+ * `tickIntervalMs`, which React consumes through `useSyncExternalStore`.
  */
 export class BlinkSession {
   #options
@@ -39,10 +48,14 @@ export class BlinkSession {
   #runningSince = null
   #accumulatedRunningMs = 0
 
-  #count = 0
+  #calibration = []
+  #baseline = null
+  #eyeClosed = false
+  #closedSince = 0
+  #faceDetected = false
   #currentEAR = 0
-  #isEyeClosed = false
-  #belowFrames = 0
+  #count = 0
+  #longClosures = 0
   #samplesSinceTick = 0
 
   #statsSnapshot
@@ -62,7 +75,7 @@ export class BlinkSession {
     if (this.#running) return
     this.#running = true
     this.#runningSince = Date.now()
-    this.#tickHandle = setInterval(this.#tick, this.#options.tickIntervalMs)
+    this.#tickHandle = setInterval(this.#publish, this.#options.tickIntervalMs)
     this.#publish()
   }
 
@@ -71,23 +84,23 @@ export class BlinkSession {
     this.#accumulatedRunningMs += Date.now() - this.#runningSince
     this.#runningSince = null
     this.#running = false
-    if (this.#tickHandle) {
-      clearInterval(this.#tickHandle)
-      this.#tickHandle = null
-    }
-    // One final publish so the UI reflects the exact paused state.
+    clearInterval(this.#tickHandle)
+    this.#tickHandle = null
+    // A closure in progress cannot be completed while paused.
+    this.#eyeClosed = false
+    this.#faceDetected = false
     this.#publish()
   }
 
+  /** Clears counts and history. Keeps the calibrated baseline. */
   reset = () => {
     const wasRunning = this.#running
     if (wasRunning) this.pause()
     this.#samples.clear()
     this.#blinks.clear()
     this.#count = 0
+    this.#longClosures = 0
     this.#currentEAR = 0
-    this.#isEyeClosed = false
-    this.#belowFrames = 0
     this.#samplesSinceTick = 0
     this.#accumulatedRunningMs = 0
     this.#historyVersion++
@@ -95,45 +108,66 @@ export class BlinkSession {
     else this.#publish()
   }
 
-  dispose = () => {
-    if (this.#tickHandle) clearInterval(this.#tickHandle)
-    this.#tickHandle = null
-    this.#listeners.clear()
+  /** Forgets the baseline so the next samples re-calibrate. */
+  recalibrate = () => {
+    this.#calibration = []
+    this.#baseline = null
+    this.#eyeClosed = false
+    this.#publish()
   }
 
   isRunning = () => this.#running
 
-  // --- Data ingestion ------------------------------------------------------
+  // --- Data ingestion (hot path: no allocation, no notification) ----------
 
-  /**
-   * Called once per detection frame with the averaged EAR for both eyes.
-   * Runs the blink state machine and appends to the sample ring. No
-   * notification is fired here — React is updated on the throttled tick.
-   */
   ingestEAR = (ear, timestamp = Date.now()) => {
     if (!this.#running) return
+    this.#faceDetected = true
     this.#currentEAR = ear
     this.#samples.push(timestamp, ear)
     this.#samplesSinceTick++
 
-    if (ear < this.#options.earThreshold) {
-      this.#belowFrames++
-      this.#isEyeClosed = true
-    } else {
-      if (this.#belowFrames >= this.#options.consecFrames) {
+    if (this.#baseline === null) {
+      this.#calibration.push(ear)
+      if (this.#calibration.length >= this.#options.calibrationSamples) {
+        this.#baseline = median(this.#calibration)
+        this.#calibration = []
+      }
+      return
+    }
+
+    const { closeRatio, openRatio, baselineAlpha, maxBlinkMs } = this.#options
+    if (!this.#eyeClosed) {
+      if (ear < this.#baseline * closeRatio) {
+        this.#eyeClosed = true
+        this.#closedSince = timestamp
+      } else if (ear > this.#baseline * openRatio) {
+        // Only clearly-open frames update the baseline, so half-closed or
+        // squinting frames do not drag it down.
+        this.#baseline += baselineAlpha * (ear - this.#baseline)
+      }
+    } else if (ear > this.#baseline * openRatio) {
+      this.#eyeClosed = false
+      if (timestamp - this.#closedSince <= maxBlinkMs) {
         this.#count++
         this.#blinks.push(timestamp)
+      } else {
+        this.#longClosures++
       }
-      this.#belowFrames = 0
-      this.#isEyeClosed = false
     }
   }
 
+  /** Called for frames where no face was found. */
+  ingestNoFace = () => {
+    if (!this.#running) return
+    this.#faceDetected = false
+    // Losing the face mid-closure (e.g. turning away) is not a blink.
+    this.#eyeClosed = false
+  }
+
   // --- React-facing snapshot API -------------------------------------------
-  //
-  // `useSyncExternalStore` requires `getSnapshot` to return referentially
-  // stable values until a new notification arrives. Both slots below only
-  // change inside #publish, so reads between ticks are stable.
+  // Both getters return values that only change inside #publish, which is
+  // what useSyncExternalStore requires.
 
   subscribe = (listener) => {
     this.#listeners.add(listener)
@@ -146,24 +180,11 @@ export class BlinkSession {
 
   getHistoryVersion = () => this.#historyVersion
 
-  /**
-   * Pull the most recent history window for charting. Returns fresh typed
-   * arrays so the caller can hold the result without worrying about
-   * concurrent writes from the detection loop.
-   */
-  readHistoryWindow = (windowMs = 60 * 1000) => {
-    return this.#samples.readWindow(Date.now(), windowMs)
-  }
-
-  get earThreshold() {
-    return this.#options.earThreshold
-  }
+  /** Recent samples for charting, as freshly allocated typed arrays. */
+  readHistoryWindow = (windowMs = 60 * 1000) =>
+    this.#samples.readWindow(Date.now(), windowMs)
 
   // --- Internal ------------------------------------------------------------
-
-  #tick = () => {
-    this.#publish()
-  }
 
   #publish = () => {
     this.#statsSnapshot = this.#buildStatsSnapshot()
@@ -171,25 +192,26 @@ export class BlinkSession {
       this.#historyVersion++
       this.#samplesSinceTick = 0
     }
-    // Snapshot listeners into an array to tolerate unsubscribes during
-    // iteration.
-    const listeners = Array.from(this.#listeners)
-    for (let i = 0; i < listeners.length; i++) listeners[i]()
+    for (const listener of Array.from(this.#listeners)) listener()
   }
 
-  #buildStatsSnapshot = () => {
+  #buildStatsSnapshot() {
     const now = Date.now()
-    const runningMs =
-      this.#accumulatedRunningMs +
-      (this.#runningSince ? now - this.#runningSince : 0)
-    const bpm = this.#blinks.countInWindow(now, this.#options.bpmWindowMs)
+    const baseline = this.#baseline
     return Object.freeze({
       running: this.#running,
       count: this.#count,
-      bpm,
+      longClosures: this.#longClosures,
+      bpm: this.#blinks.countInWindow(now, this.#options.bpmWindowMs),
       currentEAR: this.#currentEAR,
-      isEyeClosed: this.#isEyeClosed,
-      runningMs,
+      isEyeClosed: this.#eyeClosed,
+      faceDetected: this.#faceDetected,
+      calibrating: baseline === null,
+      baseline,
+      threshold: baseline === null ? null : baseline * this.#options.closeRatio,
+      runningMs:
+        this.#accumulatedRunningMs +
+        (this.#runningSince ? now - this.#runningSince : 0),
     })
   }
 }

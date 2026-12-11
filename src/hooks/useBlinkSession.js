@@ -2,32 +2,27 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { BlinkSession } from '../detection/BlinkSession.js'
 
 /**
- * Owns a single long-lived BlinkSession instance. The session is deliberately
- * created outside React state so it survives StrictMode double-invocation,
- * and is disposed on unmount.
+ * Owns one BlinkSession for the lifetime of the component. On unmount the
+ * session is paused (stopping its timer) rather than disposed: React
+ * StrictMode unmounts and re-mounts effects in development, and a paused
+ * session can simply be started again.
  */
 export function useBlinkSession() {
   const [session] = useState(() => new BlinkSession())
   useEffect(() => {
-    return () => session.dispose()
+    // Dev-only handle for debugging and end-to-end checks.
+    if (import.meta.env.DEV) window.__blinkSession = session
+    return () => session.pause()
   }, [session])
   return session
 }
 
-/**
- * Subscribes a component to the throttled stats snapshot. Components using
- * this hook re-render at most once per tick interval (~5 Hz) regardless of
- * how fast the detection loop is producing samples.
- */
+/** Throttled stats snapshot; re-renders at most once per session tick. */
 export function useBlinkStats(session) {
   return useSyncExternalStore(session.subscribe, session.getStatsSnapshot)
 }
 
-/**
- * Returns a monotonically increasing version number that bumps whenever the
- * sample history has new data to show. Charts can memoise on this value to
- * avoid rebuilding datasets when nothing has changed.
- */
+/** Bumps whenever the sample history has new data to show. */
 export function useHistoryVersion(session) {
   return useSyncExternalStore(session.subscribe, session.getHistoryVersion)
 }
